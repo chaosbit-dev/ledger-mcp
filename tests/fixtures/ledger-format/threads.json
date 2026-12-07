@@ -1,0 +1,23 @@
+{
+ "next": 3,
+ "items": [
+  {
+   "id": 1,
+   "session": "abc123",
+   "where": "gonk-infra#900",
+   "what": "frigate retrain",
+   "since": 1796600100,
+   "closed": null,
+   "sid": "11111111-2222-3333-4444-555555555555"
+  },
+  {
+   "id": 2,
+   "session": "def456",
+   "where": "adjutant#1",
+   "what": "a finished thread",
+   "since": 1796500000,
+   "closed": "https://github.com/chaosbit-dev/adjutant/pull/1",
+   "sid": "66666666-7777-8888-9999-000000000000"
+  }
+ ]
+}
