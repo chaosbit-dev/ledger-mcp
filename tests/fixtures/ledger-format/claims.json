@@ -1,0 +1,18 @@
+{
+ "next": 1,
+ "items": [
+  {
+   "session": "abc123",
+   "scope": "repo:gonk-infra/k8s/workloads/vigil",
+   "what": "netpol for double-take",
+   "since": 1796600000,
+   "sid": "11111111-2222-3333-4444-555555555555"
+  },
+  {
+   "session": "pending:registry-prune",
+   "scope": "system:registry",
+   "what": "registry prune",
+   "since": 1796550000
+  }
+ ]
+}

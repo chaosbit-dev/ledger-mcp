@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 import pytest
-from ledger_mcp.reader import LedgerFormatError, read_claims, read_sessions, read_threads
 
+from ledger_mcp.reader import LedgerFormatError, read_claims, read_sessions, read_threads
 from tests.conftest import WITHHELD, Ledger, write_ledger
 
 if TYPE_CHECKING:

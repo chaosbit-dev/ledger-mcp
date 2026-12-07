@@ -1,0 +1,24 @@
+{
+ "next": 1,
+ "items": [
+  {
+   "ref": "abc123",
+   "since": 1796599000,
+   "session_id": "11111111-2222-3333-4444-555555555555",
+   "app_session": "session_01EXAMPLEEXAMPLEEXAMPLE",
+   "window": "vigil-netpol",
+   "window_id": "@7",
+   "seen": 1796600200.5
+  },
+  {
+   "ref": "def456",
+   "since": 1796400000,
+   "session_id": "66666666-7777-8888-9999-000000000000",
+   "app_session": "session_01OTHEROTHEROTHEROTHER",
+   "window": "registry-prune",
+   "window_id": "@9",
+   "seen": 1796500100.25,
+   "retired": 1796500200
+  }
+ ]
+}

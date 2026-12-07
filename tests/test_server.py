@@ -14,12 +14,12 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import httpx2
 from cryptography.hazmat.primitives.asymmetric import rsa
-from ledger_mcp.config import Settings
-from ledger_mcp.server import TOOLS, build_app
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import LATEST_PROTOCOL_VERSION
 
+from ledger_mcp.config import Settings
+from ledger_mcp.server import TOOLS, build_app
 from tests.conftest import AUDIENCE, HOST, TEAM_DOMAIN, WITHHELD, AccessKeys, Ledger
 
 if TYPE_CHECKING:
@@ -66,7 +66,11 @@ async def lifespan(app: ASGIApp) -> AsyncIterator[None]:
         await from_app.put(message)
 
     scope: dict[str, Any] = {"type": "lifespan", "asgi": {"version": "3.0"}, "state": {}}
-    task = asyncio.create_task(app(scope, receive, send))
+
+    async def run() -> None:
+        await app(scope, receive, send)
+
+    task = asyncio.create_task(run())
     await to_app.put({"type": "lifespan.startup"})
     assert (await from_app.get())["type"] == "lifespan.startup.complete"
     try:
@@ -104,7 +108,7 @@ async def mcp_session(ledger: Ledger, access_keys: AccessKeys) -> AsyncIterator[
 
 
 def payload(result: CallToolResult) -> dict[str, Any]:
-    assert not result.isError, result
+    assert not result.is_error, result
     text = "".join(getattr(part, "text", "") for part in result.content)
     data: dict[str, Any] = json.loads(text)
     return data
@@ -120,7 +124,7 @@ async def test_exactly_three_read_tools(ledger: Ledger, access_keys: AccessKeys)
         listed = await session.list_tools()
     assert {tool.name for tool in listed.tools} == {"claims", "threads", "sessions"}
     for tool in listed.tools:
-        assert tool.annotations is not None and tool.annotations.readOnlyHint is True
+        assert tool.annotations is not None and tool.annotations.read_only_hint is True
 
 
 # @spec HUB-CONN-002
@@ -131,7 +135,7 @@ async def test_a_write_tool_is_refused_as_unknown(ledger: Ledger, access_keys: A
             "claim", {"session": "x", "scope": "repo:x", "what": "w"}
         )
         control = await session.call_tool("claims", {})
-    assert refused.isError
+    assert refused.is_error
     assert payload(control)["claims"]
     assert {p.name: p.read_bytes() for p in ledger.path.iterdir()} == before
 
@@ -168,7 +172,7 @@ async def test_a_bad_file_is_a_tool_error_naming_it(
     async with mcp_session(ledger, access_keys) as session:
         bad = await session.call_tool("claims", {})
         good = await session.call_tool("threads", {})
-    assert bad.isError
+    assert bad.is_error
     assert "claims.json" in "".join(getattr(p, "text", "") for p in bad.content)
     assert payload(good)["threads"]
 
