@@ -7,6 +7,7 @@ keys served by a mock transport.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
@@ -180,6 +181,11 @@ async def test_a_bad_file_is_a_tool_error_naming_it(
 # --- Cloudflare Access ------------------------------------------------------------------------
 
 
+def b64url(data: dict[str, Any]) -> str:
+    raw = json.dumps(data, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
 def assert_refused_before_mcp(response: httpx2.Response) -> None:
     assert response.status_code in (401, 403)
     assert "mcp-session-id" not in response.headers
@@ -235,3 +241,94 @@ async def test_a_valid_token_reaches_the_tools(ledger: Ledger, access_keys: Acce
     async with http(ledger, access_keys) as client:
         response = await post_initialize(client, access_keys.token())
     assert response.status_code == 200
+
+
+# @spec HUB-CONN-012
+async def test_a_host_that_is_not_allowed_is_refused(
+    ledger: Ledger, access_keys: AccessKeys
+) -> None:
+    async with http(ledger, access_keys) as client:
+        headers = {**MCP_HEADERS, JWT_HEADER: access_keys.token(), "Host": "evil.test"}
+        with anyio.fail_after(DEADLINE):
+            response = await client.post("/mcp", json=INITIALIZE, headers=headers)
+    assert response.status_code == 421
+    assert '"jsonrpc"' not in response.text
+
+
+# @spec HUB-CONN-012
+async def test_a_token_from_another_issuer_is_refused(
+    ledger: Ledger, access_keys: AccessKeys
+) -> None:
+    async with http(ledger, access_keys) as client:
+        other = access_keys.token(iss="https://other.cloudflareaccess.test")
+        assert_refused_before_mcp(await post_initialize(client, other))
+
+
+# @spec HUB-CONN-012
+async def test_an_unsigned_or_keyless_token_is_refused(
+    ledger: Ledger, access_keys: AccessKeys
+) -> None:
+    claims = {"aud": [AUDIENCE], "iss": f"https://{TEAM_DOMAIN}", "exp": 2**31}
+    header = {"alg": "none", "typ": "JWT", "kid": access_keys.current}
+    unsigned = f"{b64url(header)}.{b64url(claims)}."
+    keyless = f"{b64url({'alg': 'RS256', 'typ': 'JWT', 'kid': None})}.{b64url(claims)}.c2ln"
+    async with http(ledger, access_keys) as client:
+        assert_refused_before_mcp(await post_initialize(client, unsigned))
+        assert_refused_before_mcp(await post_initialize(client, keyless))
+        assert_refused_before_mcp(await post_initialize(client, "not.a.token"))
+
+
+# @spec HUB-CONN-012
+async def test_a_rotated_signing_key_is_fetched_and_accepted(
+    ledger: Ledger, access_keys: AccessKeys
+) -> None:
+    now = [1000.0]
+    app = build_app(
+        settings_for(ledger), access_transport=access_keys.transport(), access_clock=lambda: now[0]
+    )
+    async with lifespan(app):
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+            first = await post_initialize(client, access_keys.token())
+            access_keys.rotate()
+            # Within a minute of the last fetch an unknown key id is not looked up again...
+            early = await post_initialize(client, access_keys.token())
+            now[0] += 61
+            # ...after it, the new key is fetched and accepted.
+            later = await post_initialize(client, access_keys.token())
+    assert first.status_code == 200
+    assert early.status_code == 401
+    assert later.status_code == 200
+
+
+# @spec HUB-CONN-012
+async def test_no_signing_keys_means_no_entry(ledger: Ledger, access_keys: AccessKeys) -> None:
+    def down(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503)
+
+    app = build_app(settings_for(ledger), access_transport=httpx2.MockTransport(down))
+    async with lifespan(app):
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+            assert_refused_before_mcp(await post_initialize(client, access_keys.token()))
+
+
+async def test_health_needs_no_token_and_fails_without_the_ledger(
+    ledger: Ledger, access_keys: AccessKeys
+) -> None:
+    async with http(ledger, access_keys) as client:
+        ok = await client.get("/healthz", headers={"Host": "10.0.0.7"})
+        ledger.path.rename(ledger.path.with_name("moved"))
+        gone = await client.get("/healthz", headers={"Host": "10.0.0.7"})
+    assert ok.status_code == 200
+    assert gone.status_code == 503
+
+
+# @spec HUB-CONN-008
+async def test_a_missing_ledger_is_a_tool_error_not_an_empty_answer(
+    ledger: Ledger, access_keys: AccessKeys
+) -> None:
+    async with mcp_session(ledger, access_keys) as session:
+        ledger.path.rename(ledger.path.with_name("moved"))
+        result = await session.call_tool("claims", {})
+    assert result.is_error

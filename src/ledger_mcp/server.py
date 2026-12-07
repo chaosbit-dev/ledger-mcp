@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -13,7 +14,13 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from ledger_mcp.access import AccessMiddleware, AccessValidator
-from ledger_mcp.reader import LedgerFormatError, read_claims, read_sessions, read_threads
+from ledger_mcp.reader import (
+    LedgerFormatError,
+    check_dir,
+    read_claims,
+    read_sessions,
+    read_threads,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -55,13 +62,19 @@ async def _read(call: Callable[[], dict[str, Any]]) -> CallToolResult:
     except LedgerFormatError as error:
         # @spec HUB-CONN-008
         return _error(f"The ledger could not be read: {error}")
+    except Exception as error:  # a tool answers with an error, never a traceback
+        log.error("ledger read failed: %s", type(error).__name__)
+        return _error("The ledger could not be read.")
 
 
 # @spec HUB-CONN-001, HUB-CONN-002, HUB-CONN-012
 def build_app(
-    settings: Settings, *, access_transport: httpx2.AsyncBaseTransport | None = None
+    settings: Settings,
+    *,
+    access_transport: httpx2.AsyncBaseTransport | None = None,
+    access_clock: Callable[[], float] = time.monotonic,
 ) -> Starlette:
-    """The ASGI app. `access_transport` lets tests serve the Access signing keys."""
+    """The ASGI app. `access_transport` and `access_clock` let tests serve and age the keys."""
     if not settings.allowed_hosts:
         raise ValueError("no allowed host is configured")
     for noisy in QUIET_LOGGERS:
@@ -120,7 +133,7 @@ def build_app(
         ),
     )
     validator = AccessValidator(
-        settings.team_domain, settings.audience, transport=access_transport
+        settings.team_domain, settings.audience, transport=access_transport, clock=access_clock
     )
     serve = app.router.lifespan_context
 
@@ -133,7 +146,20 @@ def build_app(
             await validator.aclose()
 
     app.router.lifespan_context = lifespan
-    app.add_middleware(AccessMiddleware, validator=validator, allowed_hosts=settings.allowed_hosts)
+
+    def healthy() -> bool:
+        try:
+            check_dir(directory)
+        except LedgerFormatError:
+            return False
+        return True
+
+    app.add_middleware(
+        AccessMiddleware,
+        validator=validator,
+        allowed_hosts=settings.allowed_hosts,
+        healthy=healthy,
+    )
     return app
 
 

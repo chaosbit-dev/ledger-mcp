@@ -141,6 +141,12 @@ class AccessKeys:
         self.current = "kid-1"
         self._keys[self.current] = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
+    def rotate(self) -> str:
+        """Start signing with a new key, keeping the old one published, as Cloudflare does."""
+        self.current = f"kid-{len(self._keys) + 1}"
+        self._keys[self.current] = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        return self.current
+
     def transport(self) -> httpx2.MockTransport:
         def handle(request: httpx2.Request) -> httpx2.Response:
             assert request.url.host == TEAM_DOMAIN
@@ -153,7 +159,13 @@ class AccessKeys:
 
         return httpx2.MockTransport(handle)
 
-    def token(self, *, key: rsa.RSAPrivateKey | None = None, **overrides: Any) -> str:
+    def token(
+        self,
+        *,
+        key: rsa.RSAPrivateKey | None = None,
+        headers: dict[str, Any] | None = None,
+        **overrides: Any,
+    ) -> str:
         now = int(time.time())
         claims: dict[str, Any] = {
             "aud": [AUDIENCE],
@@ -165,7 +177,9 @@ class AccessKeys:
         }
         claims.update(overrides)
         signing: Any = key or self._keys[self.current]
-        return jwt.encode(claims, signing, algorithm="RS256", headers={"kid": self.current})
+        return jwt.encode(
+            claims, signing, algorithm="RS256", headers={"kid": self.current, **(headers or {})}
+        )
 
 
 @pytest.fixture

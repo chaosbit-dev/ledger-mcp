@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import stat
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -16,7 +17,7 @@ from unittest import mock
 import pytest
 
 from ledger_mcp.reader import LedgerFormatError, read_claims, read_sessions, read_threads
-from tests.conftest import WITHHELD, Ledger, write_ledger
+from tests.conftest import OTHER_SID, SID, WITHHELD, Ledger, write_ledger
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -247,3 +248,66 @@ def test_unknown_extra_fields_are_ignored(ledger: Ledger) -> None:
     )
     [claim] = read_claims(ledger.path)["claims"]
     assert "future" not in claim
+
+
+# --- a ledger that is not there, or not the ledger -------------------------------------------
+
+
+# @spec HUB-CONN-008
+def test_a_missing_ledger_directory_is_an_error_not_an_empty_ledger(tmp_path: Path) -> None:
+    # "Nobody holds this" is the answer the lead acts on; a wrong path must not give it.
+    for read in (read_claims, read_threads, read_sessions):
+        with pytest.raises(LedgerFormatError, match="directory"):
+            read(tmp_path / "not-the-ledger")
+
+
+# @spec HUB-CONN-008
+def test_a_file_the_ledger_has_written_before_must_be_there(ledger: Ledger) -> None:
+    (ledger.path / ".claims.lock").write_text("")
+    (ledger.path / "claims.json").unlink()
+    with pytest.raises(LedgerFormatError, match=r"claims\.json"):
+        read_claims(ledger.path)
+
+
+# @spec HUB-CONN-008
+def test_a_file_that_is_not_regular_or_too_large_is_refused(ledger: Ledger) -> None:
+    (ledger.path / "threads.json").unlink()
+    os.mkfifo(ledger.path / "threads.json")
+    with pytest.raises(LedgerFormatError, match=r"threads\.json"):
+        read_threads(ledger.path)
+    with (
+        mock.patch("ledger_mcp.reader.MAX_FILE_BYTES", 10),
+        pytest.raises(LedgerFormatError, match=r"claims\.json"),
+    ):
+        read_claims(ledger.path)
+
+
+# @spec HUB-CONN-008
+@pytest.mark.parametrize("since", ["NaN", "Infinity", "1e300", "-1", "253402300800"])
+def test_a_time_out_of_range_is_refused_naming_the_file(ledger: Ledger, since: str) -> None:
+    item = '{"session": "a", "scope": "repo:x", "what": "w", "since": ' + since + "}"
+    (ledger.path / "claims.json").write_text('{"next": 2, "items": [' + item + "]}")
+    with pytest.raises(LedgerFormatError, match=r"claims\.json"):
+        read_claims(ledger.path)
+
+
+# --- one session under two labels ------------------------------------------------------------
+
+
+# @spec HUB-CONN-001
+def test_session_filter_counts_entries_with_the_same_session_id(ledger: Ledger) -> None:
+    # A worker adopts pending:vigil-netpol (entries labelled vigil-netpol) and later claims
+    # under its ref; the ledger counts both as one session's, by session id.
+    write_ledger(
+        ledger.path,
+        "claims",
+        [
+            {"session": "vigil-netpol", "scope": "repo:a", "what": "w", "since": 1, "sid": SID},
+            {"session": "abc123", "scope": "repo:b", "what": "w", "since": 1, "sid": SID},
+            {"session": "def456", "scope": "repo:c", "what": "w", "since": 1, "sid": OTHER_SID},
+        ],
+    )
+    assert scopes(read_claims(ledger.path, session="vigil-netpol")) == ["repo:a", "repo:b"]
+    # The ref's recorded session id (sessions.json) finds the adopted entries too.
+    assert scopes(read_claims(ledger.path, session="abc123")) == ["repo:a", "repo:b"]
+    assert [t["id"] for t in read_threads(ledger.path, session="abc123")["threads"]] == [1]

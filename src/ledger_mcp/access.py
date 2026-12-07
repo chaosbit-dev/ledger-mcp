@@ -135,20 +135,33 @@ class AccessMiddleware:
     """Everything but `/healthz` passes the host check and Access first."""
 
     def __init__(
-        self, app: ASGIApp, *, validator: AccessValidator, allowed_hosts: Iterable[str]
+        self,
+        app: ASGIApp,
+        *,
+        validator: AccessValidator,
+        allowed_hosts: Iterable[str],
+        healthy: Callable[[], bool],
     ) -> None:
         self._app = app
         self._validator = validator
         self._allowed_hosts = tuple(allowed_hosts)
+        self._healthy = healthy
 
     # @spec HUB-CONN-012
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] == "lifespan":
             await self._app(scope, receive, send)
             return
+        if scope["type"] != "http":
+            # Anything else (a websocket) is refused here, not left to the router.
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+            return
         if scope["path"] == HEALTH_PATH:
-            # Kubelet probes arrive with the pod IP as Host and carry no Access token.
-            await Response(status_code=200)(scope, receive, send)
+            # Kubelet probes arrive with the pod IP as Host and carry no Access token. Healthy
+            # means the ledger directory can be read: a pod that cannot see it must not serve.
+            healthy = await anyio.to_thread.run_sync(self._healthy)
+            await Response(status_code=200 if healthy else 503)(scope, receive, send)
             return
         headers = Headers(scope=scope)
         if not host_allowed(headers.get("host"), self._allowed_hosts):

@@ -9,6 +9,8 @@ that does not match the format is refused, never guessed at (HUB-CONN-008).
 from __future__ import annotations
 
 import json
+import math
+import stat
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -17,6 +19,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 STALE_HOURS = 12
+# The ledger's files hold a few hundred entries; anything this large is not the ledger.
+MAX_FILE_BYTES = 8 * 1024 * 1024
+# Epoch seconds a timestamp may hold: from 1970 to the end of year 9999.
+MAX_EPOCH = 253402300799
 
 NUMBER = (int, float)
 # Per file: the fields an item must carry, and the fields it may carry, with their JSON types.
@@ -56,18 +62,46 @@ def overlaps(a: str, b: str) -> bool:
 def _typed(value: Any, types: tuple[type, ...]) -> bool:
     if isinstance(value, bool) and bool not in types:
         return False
+    if types is NUMBER and isinstance(value, NUMBER):
+        return math.isfinite(value) and 0 <= value <= MAX_EPOCH
     return isinstance(value, types)
+
+
+def check_dir(directory: Path) -> None:
+    """Raise unless the ledger directory exists and can be listed.
+
+    A missing directory must not read as an empty ledger: "nobody holds this" is the answer
+    the lead acts on.
+    """
+    try:
+        mode = directory.stat().st_mode
+    except OSError as error:
+        raise LedgerFormatError(f"ledger directory unreadable ({type(error).__name__})") from None
+    if not stat.S_ISDIR(mode):
+        raise LedgerFormatError("ledger directory is not a directory")
 
 
 def _load(directory: Path, name: str) -> list[dict[str, Any]]:
     """The items of `<name>.json`, checked against the format; [] if not written yet."""
     filename = f"{name}.json"
     path = directory / filename
+    check_dir(directory)
     try:
-        text = path.read_text(encoding="utf-8")
+        info = path.stat()
     except FileNotFoundError:
+        if (directory / f".{name}.lock").exists():
+            # The ledger has written this file before; it never deletes one.
+            raise LedgerFormatError(f"{filename}: missing") from None
         # The ledger creates each file on its first write of that kind.
         return []
+    except OSError as error:
+        raise LedgerFormatError(f"{filename}: unreadable ({type(error).__name__})") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise LedgerFormatError(f"{filename}: not a regular file")
+    if info.st_size > MAX_FILE_BYTES:
+        raise LedgerFormatError(f"{filename}: larger than {MAX_FILE_BYTES} bytes")
+    try:
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise LedgerFormatError(f"{filename}: unreadable ({type(error).__name__})") from None
     try:
@@ -91,6 +125,31 @@ def _load(directory: Path, name: str) -> list[dict[str, Any]]:
     return items
 
 
+def _session_ids(directory: Path, session: str, *item_lists: list[dict[str, Any]]) -> set[str]:
+    """The Claude session ids recorded for `session`, so its entries under another label match.
+
+    The ledger counts entries with one session id as one session's, whatever label each carries
+    (a worker adopts `pending:<name>` and later claims under its ref). The ids stay in here.
+    """
+    ids = {
+        r["session_id"]
+        for r in _load(directory, "sessions")
+        if r["ref"] == session and isinstance(r.get("session_id"), str) and r["session_id"]
+    }
+    for items in item_lists:
+        ids |= {
+            i["sid"]
+            for i in items
+            if i["session"] == session and isinstance(i.get("sid"), str) and i["sid"]
+        }
+    return ids
+
+
+def _held(item: dict[str, Any], session: str, ids: set[str]) -> bool:
+    sid = item.get("sid")
+    return item["session"] == session or (isinstance(sid, str) and sid in ids)
+
+
 def _answer(key: str, rows: list[dict[str, Any]], read_at: float) -> dict[str, Any]:
     # @spec HUB-CONN-006
     return {"read_at": iso(read_at), key: rows}
@@ -102,6 +161,7 @@ def read_claims(
 ) -> dict[str, Any]:
     """Live claims, optionally held by `session` and overlapping `scope`."""
     items = _load(directory, "claims")
+    ids = _session_ids(directory, session, items) if session is not None else set()
     read_at = time.time()
     rows = [
         {
@@ -112,7 +172,7 @@ def read_claims(
             "stale": read_at - c["since"] > STALE_HOURS * 3600,
         }
         for c in sorted(items, key=lambda c: (c["scope"], c["session"]))
-        if (session is None or c["session"] == session)
+        if (session is None or _held(c, session, ids))
         and (scope is None or overlaps(c["scope"], scope))
     ]
     return _answer("claims", rows, read_at)
@@ -122,6 +182,7 @@ def read_claims(
 def read_threads(directory: Path, *, session: str | None = None) -> dict[str, Any]:
     """Open threads, optionally held by `session`."""
     items = _load(directory, "threads")
+    ids = _session_ids(directory, session, items) if session is not None else set()
     read_at = time.time()
     rows = [
         {
@@ -132,7 +193,7 @@ def read_threads(directory: Path, *, session: str | None = None) -> dict[str, An
             "since": iso(t["since"]),
         }
         for t in sorted(items, key=lambda t: t["id"])
-        if t["closed"] is None and (session is None or t["session"] == session)
+        if t["closed"] is None and (session is None or _held(t, session, ids))
     ]
     return _answer("threads", rows, read_at)
 
