@@ -1,0 +1,137 @@
+# The ledger connector's image (adjutant#252), copied from obsidian-git-mcp's build-push.yml.
+# Build, publish, sign and attest the ledger-mcp image: ghcr.io/chaosbit-dev/ledger-mcp.
+#
+# This repository is public, so it holds no secret at all. The image is pushed with this run's own
+# GITHUB_TOKEN, whose `packages: write` lasts one job, and signed keyless with the run's GitHub OIDC
+# identity. Nothing here can reach the tailnet or a private registry, and there is no stored
+# credential for a workflow, a fork or a compromised action to read.
+#
+# Tags pushed:
+#   :latest                  convenience / humans
+#   :<sha>                   immutable, for manual pinning / rollback
+#   :main-<sha7>-<unixts>    sortable, what Flux's ImagePolicy ranks
+#
+# Verify a published image's signature and attestations:
+#   id='^https://github.com/chaosbit-dev/ledger-mcp/.github/workflows/build-push.yml@refs/heads/main$'
+#   iss=https://token.actions.githubusercontent.com
+#   cosign verify --certificate-identity-regexp "$id" --certificate-oidc-issuer "$iss" \
+#     ghcr.io/chaosbit-dev/ledger-mcp@<digest>
+#   cosign verify-attestation --type spdxjson|slsaprovenance1 (same flags and image)
+name: build-and-push
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Manual seed for the first build, and for forced rebuilds.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Two main builds must not race to push :latest.
+concurrency:
+  group: build-and-push-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # A pull request only proves the image builds: it pushes and signs nothing.
+  dry-run:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+
+  # Flux deploys the newest tag on its own, so nothing is published unless lint, type-check and
+  # tests pass on this exact commit. Every action below is pinned by commit SHA.
+  check:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: check
+    # Only main's build is signed by a main identity and may move :latest.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      IMAGE: ghcr.io/chaosbit-dev/ledger-mcp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image metadata
+        id: meta
+        run: |
+          echo "sha7=$(echo "${GITHUB_SHA}" | cut -c1-7)" >> "$GITHUB_OUTPUT"
+          echo "ts=$(date +%s)" >> "$GITHUB_OUTPUT"
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          # Links the package to this public repository, so it is published public.
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:main-${{ steps.meta.outputs.sha7 }}-${{ steps.meta.outputs.ts }}
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - name: Sign the image (keyless)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+      - uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          image: ghcr.io/chaosbit-dev/ledger-mcp@${{ steps.build.outputs.digest }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: false
+      - name: Attest the SBOM (keyless, stored in GHCR)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign attest --yes --type spdxjson --predicate sbom.spdx.json "${IMAGE}@${DIGEST}"
+      - name: Write the build provenance predicate
+        run: |
+          jq -n \
+            --arg repository "${GITHUB_REPOSITORY}" \
+            --arg ref "${GITHUB_REF}" \
+            --arg workflow "${GITHUB_WORKFLOW_REF}" \
+            --arg sha "${GITHUB_SHA}" \
+            --arg run_id "${GITHUB_RUN_ID}" \
+            --arg run_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            '{
+              buildDefinition: {
+                buildType: "https://actions.github.io/buildtypes/workflow/v1",
+                externalParameters: {
+                  workflow: {repository: ("https://github.com/" + $repository), ref: $ref, path: ".github/workflows/build-push.yml"},
+                  sha: $sha
+                },
+                internalParameters: {workflowRef: $workflow}
+              },
+              runDetails: {
+                builder: {id: ("https://github.com/" + $repository + "/.github/workflows/build-push.yml@" + $ref)},
+                metadata: {invocationId: $run_url, runId: $run_id}
+              }
+            }' > provenance.json
+      - name: Attest the build provenance (keyless, stored in GHCR)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign attest --yes --type slsaprovenance1 --predicate provenance.json "${IMAGE}@${DIGEST}"

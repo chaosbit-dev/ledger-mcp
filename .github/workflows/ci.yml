@@ -2,10 +2,14 @@ name: CI
 
 on:
   pull_request:
+  # Called by build-push.yml, which is what runs on main: the image is published
+  # only if these pass. A push trigger here as well would run the suite twice per
+  # merge, in one concurrency group, each run cancelling the other.
   workflow_call:
 
 concurrency:
   group: ci-${{ github.ref }}
+  # Never cancel on main: that run is the gate in front of an image push.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
