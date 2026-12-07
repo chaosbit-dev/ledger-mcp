@@ -324,7 +324,7 @@ async def test_health_needs_no_token_and_fails_without_the_ledger(
     assert gone.status_code == 503
 
 
-# @spec HUB-CONN-008
+# @spec HUB-CONN-015
 async def test_a_missing_ledger_is_a_tool_error_not_an_empty_answer(
     ledger: Ledger, access_keys: AccessKeys
 ) -> None:

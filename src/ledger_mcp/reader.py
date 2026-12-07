@@ -81,6 +81,7 @@ def check_dir(directory: Path) -> None:
         raise LedgerFormatError("ledger directory is not a directory")
 
 
+# @spec HUB-CONN-015, HUB-CONN-016
 def _load(directory: Path, name: str) -> list[dict[str, Any]]:
     """The items of `<name>.json`, checked against the format; [] if not written yet."""
     filename = f"{name}.json"
@@ -125,6 +126,7 @@ def _load(directory: Path, name: str) -> list[dict[str, Any]]:
     return items
 
 
+# @spec HUB-CONN-017
 def _session_ids(directory: Path, session: str, *item_lists: list[dict[str, Any]]) -> set[str]:
     """The Claude session ids recorded for `session`, so its entries under another label match.
 
