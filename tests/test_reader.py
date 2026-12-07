@@ -131,6 +131,7 @@ def test_every_answer_carries_the_utc_time_the_files_were_read(ledger: Ledger) -
         assert before <= when <= datetime.now(UTC)
 
 
+# @spec HUB-CONN-015
 def test_a_ledger_file_not_yet_written_reads_as_empty(tmp_path: Path) -> None:
     # The ledger writes a file on its first write of that kind; until then there is nothing.
     empty = tmp_path / "ledger"
@@ -240,6 +241,7 @@ def test_a_bad_file_does_not_stop_the_others(ledger: Ledger) -> None:
     assert read_sessions(ledger.path)["sessions"]
 
 
+# @spec HUB-CONN-016
 def test_unknown_extra_fields_are_ignored(ledger: Ledger) -> None:
     write_ledger(
         ledger.path,
@@ -253,7 +255,7 @@ def test_unknown_extra_fields_are_ignored(ledger: Ledger) -> None:
 # --- a ledger that is not there, or not the ledger -------------------------------------------
 
 
-# @spec HUB-CONN-008
+# @spec HUB-CONN-008, HUB-CONN-015
 def test_a_missing_ledger_directory_is_an_error_not_an_empty_ledger(tmp_path: Path) -> None:
     # "Nobody holds this" is the answer the lead acts on; a wrong path must not give it.
     for read in (read_claims, read_threads, read_sessions):
@@ -261,7 +263,7 @@ def test_a_missing_ledger_directory_is_an_error_not_an_empty_ledger(tmp_path: Pa
             read(tmp_path / "not-the-ledger")
 
 
-# @spec HUB-CONN-008
+# @spec HUB-CONN-015
 def test_a_file_the_ledger_has_written_before_must_be_there(ledger: Ledger) -> None:
     (ledger.path / ".claims.lock").write_text("")
     (ledger.path / "claims.json").unlink()
@@ -294,7 +296,7 @@ def test_a_time_out_of_range_is_refused_naming_the_file(ledger: Ledger, since: s
 # --- one session under two labels ------------------------------------------------------------
 
 
-# @spec HUB-CONN-001
+# @spec HUB-CONN-017
 def test_session_filter_counts_entries_with_the_same_session_id(ledger: Ledger) -> None:
     # A worker adopts pending:vigil-netpol (entries labelled vigil-netpol) and later claims
     # under its ref; the ledger counts both as one session's, by session id.
